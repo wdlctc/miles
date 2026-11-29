@@ -44,6 +44,54 @@ a fully English UI remains future work.
 
 ## Deploy and migrate
 
+### Swarm console and single-GPU training
+
+[Swarm Platform](https://github.com/w31w31/swarm_platform) connects its existing
+navigation to a Miles workspace through a server-side bridge. Overview, training,
+models, dataset previews, evaluations, lineage, activity, API monitoring, inference
+and settings read the persisted workspace records. The same interface can queue
+evaluation, deployment, rollback, quantization and stopping serving. The integration
+setup is documented in Swarm's `docs/MILES.md`.
+
+`GET /api/datasets/{id}` exposes at most 20 preview rows per split plus measured
+counts; `GET /api/evaluations/{id}` exposes the stored per-example results. Both
+are scoped to the authenticated workspace. Admins can set the gate for future
+evaluations with `PATCH /api/settings`; existing evaluations are unchanged.
+`POST /api/deployments/{id}/stop` queues an idempotent stop without requiring a
+positive prepaid balance. It refuses to stop a newer replacement, closes the
+gateway route, waits for in-flight requests and verifies that owned engines have
+stopped before releasing leases. Artifacts and deployment history are preserved.
+Stopping serving permits training/quantization on a shared single GPU; inference
+resumes after deploying or rolling back a version from Models.
+
+For a single A100, set `MILES_PLATFORM_TRAINING_PROFILE=single_gpu` before
+running `python -m miles_platform.provision`. Provisioning retains the profile
+in every platform service wrapper. This runs the same bounded Qwen3-0.6B FSDP
+GRPO recipe with `--colocate` on GPU 0, synchronously alternating training and
+SGLang rollout. `/api/state` reports the selected allocation and supported
+modes; submissions record the profile in job parameters. Single-GPU async
+requests and jobs whose recorded profile no longer matches the host are rejected.
+Single-GPU training requires at least 8 GiB of free artifact storage and refuses
+to interrupt an active serving deployment in any workspace. Retired standalone
+serving slots are stopped before training; export/evaluation use the usual path.
+Single-GPU jobs omit optimizer checkpoints to fit the host's limited storage;
+the final model remains exportable, but these checkpoints cannot resume Adam state.
+Completed and cancelled jobs meter the profile's actual GPU count. The existing
+prepaid reservation remains the conservative three-GPU upper bound.
+
+Use the `sglang-miles` branch of SGLang and its `radix_transfer_plugins` package,
+as installed by [the Miles Docker recipe](../docker/Dockerfile). The stock
+SGLang wheel lacks Miles' weight-version options and is not a supported substitute.
+The single-GPU attention backend is the FlashAttention 2 v4 Hub kernel, loaded
+through Transformers. With the SGLang 0.5.23-based branch, Torch 2.14.1 and Transformers 5.19.0,
+install `kernels==0.17.0` (the Transformers-compatible loader with stable-ABI
+kernel support). The launcher exposes `--attention-implementation` for other
+compatible installations. Its default remains the native `flash_attention_2`.
+
+The default `dedicated` profile retains the existing allocation below. Changing
+profiles is an operator action: drain the queue and restart the API and worker
+together, so accepted jobs and runtime configuration agree.
+
 The supported target is the existing Linux/Vast environment with four A100 GPUs,
 Miles/SGLang, Supervisor and Vast logging helpers. Run **one API process and one
 worker**. The runner owns Ray and GPUs 1–3; avoid other workloads there. GPU 0

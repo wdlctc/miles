@@ -8,6 +8,7 @@ from pathlib import Path
 
 from miles_platform.bootstrap import bootstrap
 from miles_platform.store import configured_store
+from miles_platform.training_config import current_profile
 
 
 def main():
@@ -35,6 +36,7 @@ def main():
                 ". /opt/supervisor-scripts/utils/environment.sh",
                 "set -eu",
                 "export MILES_PLATFORM_STATE=" + shlex.quote(str(store.root.parent)),
+                "export MILES_PLATFORM_TRAINING_PROFILE=" + shlex.quote(current_profile().name),
                 "export HF_HOME=" + shlex.quote(str(store.root.parent / "hf-cache")),
                 "export PATH=" + shlex.quote(str(Path(sys.executable).parent)) + ':"$PATH"',
                 "cd " + shlex.quote(str(repo)),

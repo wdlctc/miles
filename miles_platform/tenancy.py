@@ -153,6 +153,6 @@ def resource_permission(principal, method, path):
     required = "viewer"
     if method not in {"GET", "HEAD", "OPTIONS"}:
         required = "member"
-        if path.startswith(("/api/keys", "/api/deployments")) or path.endswith("/deploy"):
+        if path.startswith(("/api/keys", "/api/deployments")) or path.endswith("/deploy") or path == "/api/settings":
             required = "admin"
     authorize(principal, required, operator=path == "/api/rates")

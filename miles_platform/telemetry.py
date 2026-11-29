@@ -16,7 +16,9 @@ EVENT = re.compile(
     r"log_utils\.py:\d+ - (step|rollout) (\d+): (\{.*\})\s*$"
 )
 # Policy-version metrics come from the rollout executor, not the trainer.
-PERF = re.compile(r"^\(RolloutExecutor pid=\d+\) \[[^\]\n]+ rollout_executor\] metrics\.py:\d+ - (perf) (\d+): (\{.*\})\s*$")
+PERF = re.compile(
+    r"^\(RolloutExecutor pid=\d+\) \[[^\]\n]+ rollout_executor\] metrics\.py:\d+ - (perf) (\d+): (\{.*\})\s*$"
+)
 SCALAR = re.compile(r"['\"]([^'\"]+)['\"]:\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|nan|inf|-inf)(?=\s*[,}])")
 FIELDS = {
     "train/loss": "loss",
@@ -81,16 +83,21 @@ def snapshot(store, job):
             truncated = size > MAX_SCAN
     samples, invalid = parse_metrics(text, total)
     elapsed = max(0, (job["ended"] or now()) - job["started"]) if job["started"] else 0
+    model_id = job["model_id"]
+    if job["kind"] == "quantize":
+        derived = store.one("SELECT id FROM models WHERE job_id=? ORDER BY created DESC LIMIT 1", (job["id"],))
+        model_id = derived["id"] if derived else None
     evaluation = (
         store.one(
             "SELECT correct,total,passed FROM evaluations WHERE model_id=? ORDER BY created DESC LIMIT 1",
-            (job["model_id"],),
+            (model_id,),
         )
-        if job["model_id"]
+        if model_id
         else None
     )
     return {
         "job_id": job["id"],
+        "model_id": model_id,
         "total_updates": total,
         "completed_updates": sum(point["completed"] for point in samples),
         "samples": samples,

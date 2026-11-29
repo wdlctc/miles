@@ -135,7 +135,7 @@ class Store:
             ).fetchone()[0]
             if models + pending >= 10 and kind in ("train", "quantize"):
                 raise ValueError("Workspace model quota reached (10); contact the operator")
-            if not getattr(self, "exempt", True) and kind != "train":
+            if not getattr(self, "exempt", True) and kind not in {"train", "undeploy"}:
                 if (
                     billing.balance(db)["available_microusd"] <= 0
                     or db.execute("SELECT 1 FROM orders WHERE disputed=1 LIMIT 1").fetchone()

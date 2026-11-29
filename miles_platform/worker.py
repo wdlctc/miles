@@ -5,9 +5,10 @@ import os
 import time
 import traceback
 
+from miles_platform import billing
 from miles_platform.runtime import SLOTS, deploy, evaluate, quantize, stop_training, supervise, train
 from miles_platform.store import now
-from miles_platform import billing
+from miles_platform.training_config import job_profile
 
 
 def run_job(store):
@@ -48,7 +49,7 @@ def tick(store):
             # supervised serving capacity and never a surviving Ray training worker.
             seconds = active["gpu_seconds"]
             if active["kind"] == "train" and not seconds and active["training_started"]:
-                seconds = max(0, now() - active["training_started"]) * 3
+                seconds = max(0, now() - active["training_started"]) * job_profile(active).gpu_count
             cost = seconds / 3600 * active["rate"] if active["rate"] is not None else None
             store.execute(
                 "UPDATE jobs SET status='cancelled',phase='已取消并释放训练资源',ended=?,gpu_seconds=?,cost=?,training_ended=CASE WHEN training_started IS NOT NULL THEN COALESCE(training_ended,?) ELSE NULL END WHERE id=?",
@@ -58,7 +59,7 @@ def tick(store):
             if active["kind"] == "train":
                 stop_training()
             if active["training_started"] and not active["training_ended"]:
-                seconds = max(0, now() - active["training_started"]) * 3
+                seconds = max(0, now() - active["training_started"]) * job_profile(active).gpu_count
                 cost = seconds / 3600 * active["rate"] if active["rate"] is not None else None
                 store.execute(
                     "UPDATE jobs SET gpu_seconds=?,cost=?,training_ended=? WHERE id=? AND status='running' AND training_ended IS NULL",

@@ -10,6 +10,12 @@ Args:
     --data-dir: Directory containing the disjoint train/eval JSONL subsets.
     --output-dir: Checkpoint and TensorBoard output directory; use a fresh path.
     --num-gpus-per-node / --trainer-gpus: Total GPUs and the training allocation.
+    --colocate: Share GPUs between FSDP and rollout (synchronous only). For one
+        A100 use --num-gpus-per-node 1 --trainer-gpus 1 --colocate.
+    --attention-implementation: HF attention backend (default flash_attention_2).
+        A compatible Hub FlashAttention kernel can be used on a fresh host.
+    --no-save-optim: Export model weights without retaining optimizer state.
+        This saves disk space for bounded runs that will not resume training.
     --num-rollout: Number of updates (default: two).
     --numeric-reward: Use the platform's bounded numeric grader for customer data.
     --fully-async: Decouple generation from optimization. A persistent rollout
@@ -44,6 +50,9 @@ class ScriptArgs(U.ExecuteTrainConfig):
     data_dir: str = "/root/datasets/platform-smoke"
     num_gpus_per_node: int = 4
     trainer_gpus: int = 2
+    colocate: bool = False
+    attention_implementation: str = "flash_attention_2"
+    no_save_optim: bool = False
     num_rollout: int = 2
     rollout_batch_size: int = 4
     n_samples_per_prompt: int = 4
@@ -60,8 +69,12 @@ class ScriptArgs(U.ExecuteTrainConfig):
     def __post_init__(self):
         if self.num_nodes != 1:
             raise ValueError("The platform smoke recipe supports one node.")
-        if not 0 < self.trainer_gpus < self.num_gpus_per_node:
+        if self.colocate and (self.trainer_gpus != self.num_gpus_per_node or self.fully_async):
+            raise ValueError("Colocated training needs all GPUs assigned to trainers and synchronous mode.")
+        if not self.colocate and not 0 < self.trainer_gpus < self.num_gpus_per_node:
             raise ValueError("Reserve at least one GPU each for training and rollout.")
+        if self.trainer_gpus < 1:
+            raise ValueError("At least one training GPU is required.")
         if min(self.num_rollout, self.rollout_batch_size, self.max_response_len, self.max_tokens_per_gpu) < 1:
             raise ValueError("Rollout count, batch size and token limits must be positive.")
         if self.n_samples_per_prompt < 2:
@@ -92,6 +105,8 @@ def _data_flags(args: ScriptArgs) -> list[str]:
         "--save-interval",
         str(args.num_rollout),
     ]
+    if args.no_save_optim:
+        checkpoint += ["--no-save-optim"]
     rollout = [
         "--prompt-data",
         str(Path(args.data_dir) / "train.jsonl"),
@@ -174,13 +189,16 @@ def _training_flags(args: ScriptArgs) -> list[str]:
         str(args.trainer_gpus),
         "--num-gpus-per-node",
         str(args.num_gpus_per_node),
-        "--rollout-num-gpus",
-        str(args.num_gpus_per_node - args.trainer_gpus),
+        *(
+            ["--colocate"]
+            if args.colocate
+            else ["--rollout-num-gpus", str(args.num_gpus_per_node - args.trainer_gpus)]
+        ),
         "--rollout-num-gpus-per-engine",
         "1",
         "--gradient-checkpointing",
         "--attn-implementation",
-        "flash_attention_2",
+        args.attention_implementation,
         "--update-weight-buffer-size",
         "134217728",
         "--use-dynamic-batch-size",

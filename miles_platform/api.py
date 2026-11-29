@@ -13,19 +13,19 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-
-from miles_platform.bootstrap import bootstrap
 from miles_platform import billing
 from miles_platform.accounts import install_accounts
+from miles_platform.bootstrap import bootstrap
 from miles_platform.gateway import Chat, proxy
 from miles_platform.payments import PaymentConfig, install_payments
 from miles_platform.rewards import numeric
 from miles_platform.security import WorkspaceMiddleware
 from miles_platform.store import configured_store, digest, now, uid
-from miles_platform.tenancy import Registry, WorkspaceStore, resource_permission
 from miles_platform.telemetry import snapshot
+from miles_platform.tenancy import Registry, WorkspaceStore, resource_permission
+from miles_platform.training_config import current_profile
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 
 class Input(BaseModel):
@@ -224,14 +224,20 @@ def create_app(
             "rates": billing.pricing(store),
             "quality_threshold": store.setting("quality_threshold"),
             "worker_heartbeat": store.setting("worker_heartbeat"),
+            "training": current_profile().public(),
             "audit": store.rows("SELECT * FROM audit ORDER BY id DESC LIMIT 15"),
         }
 
     @app.post("/api/jobs", dependencies=[Depends(admin)], status_code=202)
     def train(body: Train, idempotency_key: str | None = Header(default=None, max_length=128)):
+        profile = current_profile()
+        if body.mode not in profile.modes:
+            raise HTTPException(422, "Single-GPU training supports synchronous GRPO only")
         if not store.one("SELECT id FROM datasets WHERE id=?", (body.dataset_id,)):
             raise HTTPException(404, "Dataset not found")
-        return enqueue("train", body.name, body.model_dump(), idem=idempotency_key)
+        return enqueue(
+            "train", body.name, {**body.model_dump(), "training_profile": profile.name}, idem=idempotency_key
+        )
 
     @app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(admin)])
     def cancel(job_id: str):
@@ -271,9 +277,7 @@ def create_app(
         return enqueue("evaluate", "评测 · " + item["name"], {}, model_id, idempotency_key)
 
     @app.post("/api/models/{model_id}/quantize", dependencies=[Depends(admin)], status_code=202)
-    def quantize(
-        model_id: str, body: Quantize, idempotency_key: str | None = Header(default=None, max_length=128)
-    ):
+    def quantize(model_id: str, body: Quantize, idempotency_key: str | None = Header(default=None, max_length=128)):
         item = model(model_id)
         if not item["validated"]:
             raise HTTPException(409, "Artifact validation has not passed")

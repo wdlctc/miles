@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 from miles_platform.store import now, uid
+from miles_platform.training_config import current_profile, job_profile
 
 REPO = Path(__file__).resolve().parents[1]
 SLOTS = {letter: 18081 + index for index, letter in enumerate("abcd")}
@@ -60,10 +61,10 @@ def compute_env():
 
 
 def train_env():
-    # GPU 0 belongs to serving. Ray and all training descendants see only GPUs 1–3.
+    # The host profile owns GPU visibility for Ray and every training descendant.
     return {
         **compute_env(),
-        "CUDA_VISIBLE_DEVICES": "1,2,3",
+        "CUDA_VISIBLE_DEVICES": current_profile().devices,
         "OMP_NUM_THREADS": "4",
         "PYTHONPATH": str(REPO),
         "NCCL_NVLS_ENABLE": "0",
@@ -113,8 +114,19 @@ def validate_artifact(directory, base):
 
 
 def train(store, job):
-    if shutil.disk_usage(store.root).free < 20 * 1024**3:
-        raise RuntimeError("Training requires at least 20 GiB of available artifact storage")
+    profile = job_profile(job)
+    if profile != current_profile():
+        raise RuntimeError("The host training profile changed after submission; submit a new job")
+    if profile.colocate:
+        # Do not take GPU 0 away from an active deployment in any workspace.
+        stores = store.registry.stores() if hasattr(store, "registry") else [store]
+        if any(workspace.active() for workspace in stores):
+            raise RuntimeError("Single-GPU training requires no active serving deployments")
+        for slot in SLOTS:
+            supervise("stop", "slot-" + slot, check=False)
+    minimum_gib = 8 if profile.colocate else 20
+    if shutil.disk_usage(store.root).free < minimum_gib * 1024**3:
+        raise RuntimeError(f"Training requires at least {minimum_gib} GiB of available artifact storage")
     params = json.loads(job["params"])
     dataset = store.one("SELECT * FROM datasets WHERE id=?", (params["dataset_id"],))
     state = store.root.parent
@@ -123,7 +135,7 @@ def train(store, job):
     model_id = uid("mdl")
     exported = state / "models" / model_id
     fully_async = params.get("mode") == "async"
-    phase(store, job["id"], f"训练中 · {'异步 · ' if fully_async else ''}2 张训练 GPU + 1 张 rollout GPU")
+    phase(store, job["id"], f"训练中 · {'异步 · ' if fully_async else ''}{profile.description}")
     command = [
         sys.executable,
         "scripts/run_qwen3_0_6b_platform.py",
@@ -134,15 +146,18 @@ def train(store, job):
         "--output-dir",
         str(output),
         "--num-gpus-per-node",
-        "3",
+        str(profile.gpu_count),
         "--trainer-gpus",
-        "2",
+        str(profile.trainers),
         "--num-rollout",
         str(params["updates"]),
         "--learning-rate",
         str(params["learning_rate"]),
         "--numeric-reward",
     ]
+    if profile.colocate:
+        # These bounded jobs export a final model; they do not resume optimizer state.
+        command += ["--colocate", "--no-save-optim", "--attention-implementation", "kernels-community/flash-attn2@v4"]
     if fully_async:
         # Generation overlaps optimization; groups more than four policy
         # versions behind the trainer are dropped instead of trained on.
@@ -154,7 +169,7 @@ def train(store, job):
         subprocess.run(command, cwd=REPO, env=train_env(), timeout=1200, check=True)
     finally:
         stop_training()
-        seconds = (now() - started) * 3
+        seconds = (now() - started) * profile.gpu_count
         store.execute(
             "UPDATE jobs SET gpu_seconds=?,cost=?,training_ended=? WHERE id=?",
             (seconds, seconds / 3600 * rate if rate is not None else None, now(), job["id"]),
@@ -173,6 +188,7 @@ def train(store, job):
             str(base_models / "Qwen3-0.6B"),
         ],
         cwd=REPO,
+        env=train_env(),
         timeout=300,
         check=True,
     )
@@ -194,6 +210,7 @@ def train(store, job):
                     "updates": params["updates"],
                     "learning_rate": params["learning_rate"],
                     "mode": "async" if fully_async else "sync",
+                    "training_profile": profile.name,
                 }
             ),
         ),

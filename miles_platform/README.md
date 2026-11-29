@@ -46,9 +46,23 @@ a fully English UI remains future work.
 
 ### Swarm console and single-GPU training
 
-[Swarm Platform](https://github.com/w31w31/swarm_platform) can display these jobs,
-telemetry, datasets, model artifacts and evaluations through its server-side
-Miles bridge. The integration setup is documented in Swarm's `docs/MILES.md`.
+[Swarm Platform](https://github.com/w31w31/swarm_platform) connects its existing
+navigation to a Miles workspace through a server-side bridge. Overview, training,
+models, dataset previews, evaluations, lineage, activity, API monitoring, inference
+and settings read the persisted workspace records. The same interface can queue
+evaluation, deployment, rollback, quantization and stopping serving. The integration
+setup is documented in Swarm's `docs/MILES.md`.
+
+`GET /api/datasets/{id}` exposes at most 20 preview rows per split plus measured
+counts; `GET /api/evaluations/{id}` exposes the stored per-example results. Both
+are scoped to the authenticated workspace. Admins can set the gate for future
+evaluations with `PATCH /api/settings`; existing evaluations are unchanged.
+`POST /api/deployments/{id}/stop` queues an idempotent stop without requiring a
+positive prepaid balance. It refuses to stop a newer replacement, closes the
+gateway route, waits for in-flight requests and verifies that owned engines have
+stopped before releasing leases. Artifacts and deployment history are preserved.
+Stopping serving permits training/quantization on a shared single GPU; inference
+resumes after deploying or rolling back a version from Models.
 
 For a single A100, set `MILES_PLATFORM_TRAINING_PROFILE=single_gpu` before
 running `python -m miles_platform.provision`. Provisioning retains the profile

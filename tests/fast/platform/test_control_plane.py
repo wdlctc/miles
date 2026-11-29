@@ -300,8 +300,12 @@ def test_only_failed_sign_ins_count_and_schema_requires_session(system):
     assert registry.data.one("SELECT COUNT(*) n FROM attempts")["n"] == 2
 
 
-def test_quantize_request_is_validated_and_registers_a_measured_version(system, monkeypatch):
+@pytest.mark.parametrize("profile,gpu_id", [("dedicated", "1"), ("single_gpu", "0")])
+def test_quantize_request_is_validated_and_registers_a_measured_version(system, monkeypatch, profile, gpu_id):
     client, store, _ = system
+    monkeypatch.setenv("MILES_PLATFORM_TRAINING_PROFILE", profile)
+    stopped = []
+    monkeypatch.setattr("miles_platform.runtime.supervise", lambda action, service, **kw: stopped.append(service))
     url = "/api/models/mdl/quantize"
     assert client.post(url, json={"format": "int8"}).status_code == 422
     assert client.post(url, json={"format": "fp8", "method": "local_hessian"}).status_code == 422
@@ -310,6 +314,11 @@ def test_quantize_request_is_validated_and_registers_a_measured_version(system, 
     assert response.status_code == 202
     job = store.one("SELECT * FROM jobs WHERE id=?", (response.json()["id"],))
     assert job["kind"] == "quantize" and job["model_id"] == "mdl"
+    if profile == "single_gpu":
+        with pytest.raises(RuntimeError, match="no active serving deployments"):
+            quantize(store, job)
+        assert not stopped
+        store.set("active_deployment", None)
     commands = []
 
     def fake_quantizer(command, **kwargs):
@@ -325,12 +334,15 @@ def test_quantize_request_is_validated_and_registers_a_measured_version(system, 
     monkeypatch.setattr("miles_platform.runtime.evaluate", lambda store, job: evaluated.append(job["model_id"]))
     quantize(store, job)
     command, gpu = commands[0]
-    assert command[command.index("--recipe") + 1] == "nvfp4:local_hessian:mlp:w" and gpu == "1"
+    assert command[command.index("--recipe") + 1] == "nvfp4:local_hessian:mlp:w" and gpu == gpu_id
+    assert stopped == (["slot-a", "slot-b", "slot-c", "slot-d"] if profile == "single_gpu" else [])
     created = store.one("SELECT * FROM models WHERE job_id=?", (job["id"],))
     metadata = json.loads(created["metadata"])
     assert created["name"] == "model · NVFP4" and created["sha256"] == "quantized-hash" and created["validated"]
     assert metadata["quantization"]["source_model"] == "mdl" and metadata["quantization"]["mean_kl"] == 0.06
     assert evaluated == [created["id"]]
+    telemetry = client.get(f"/api/jobs/{job['id']}/telemetry").json()
+    assert telemetry["model_id"] == created["id"] and telemetry["evaluation"] is None
     again = client.post(f"/api/models/{created['id']}/quantize", json={"format": "fp8"})
     assert again.status_code == 409
 

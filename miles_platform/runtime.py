@@ -117,13 +117,7 @@ def train(store, job):
     profile = job_profile(job)
     if profile != current_profile():
         raise RuntimeError("The host training profile changed after submission; submit a new job")
-    if profile.colocate:
-        # Do not take GPU 0 away from an active deployment in any workspace.
-        stores = store.registry.stores() if hasattr(store, "registry") else [store]
-        if any(workspace.active() for workspace in stores):
-            raise RuntimeError("Single-GPU training requires no active serving deployments")
-        for slot in SLOTS:
-            supervise("stop", "slot-" + slot, check=False)
+    _prepare_compute(store)
     minimum_gib = 8 if profile.colocate else 20
     if shutil.disk_usage(store.root).free < minimum_gib * 1024**3:
         raise RuntimeError(f"Training requires at least {minimum_gib} GiB of available artifact storage")
@@ -219,6 +213,16 @@ def train(store, job):
     evaluate(store, {**job, "model_id": model_id})
 
 
+def _prepare_compute(store):
+    if current_profile().colocate:
+        # Training and quantization cannot take GPU 0 from any workspace's live model.
+        stores = store.registry.stores() if hasattr(store, "registry") else [store]
+        if any(workspace.active() for workspace in stores):
+            raise RuntimeError("Single-GPU compute requires no active serving deployments")
+        for slot in SLOTS:
+            supervise("stop", "slot-" + slot, check=False)
+
+
 def quantize(store, job):
     """Register a weight-quantized version of a model with its measured fidelity.
 
@@ -226,6 +230,7 @@ def quantize(store, job):
     the chosen format, so it previews the quality of FP8 or NVFP4 weights on
     the existing serving path. It does not reduce serving memory or latency.
     """
+    _prepare_compute(store)
     params = json.loads(job["params"])
     parent = store.one("SELECT * FROM models WHERE id=?", (job["model_id"],))
     dataset = store.one("SELECT * FROM datasets WHERE id=?", (parent["dataset_id"],))
@@ -258,7 +263,7 @@ def quantize(store, job):
             str(exported),
         ],
         cwd=REPO,
-        env={**train_env(), "CUDA_VISIBLE_DEVICES": "1"},
+        env={**train_env(), "CUDA_VISIBLE_DEVICES": current_profile().devices.split(",")[0]},
         timeout=900,
         check=True,
     )
@@ -417,6 +422,37 @@ def deploy(store, job):
         db.execute("INSERT OR REPLACE INTO settings VALUES ('active_deployment',?)", (json.dumps(deployment_id),))
         db.execute("UPDATE jobs SET status='succeeded',phase='版本切换完成',ended=? WHERE id=?", (now(), job["id"]))
     store.audit(action, model["id"])
+
+
+def undeploy(store, job):
+    expected = json.loads(job["params"])["deployment_id"]
+    active = store.active()
+    if active and active["id"] != expected:
+        raise RuntimeError("The active deployment changed; stop the current version explicitly")
+    phase(store, job["id"], "停止接收新请求并等待已有请求完成")
+    # Close the gateway route before draining, so no new request joins the old engine.
+    store.set("active_deployment", None)
+    deadline = now() + 130
+    while store.one("SELECT COUNT(*) n FROM usage WHERE ended IS NULL AND created>?", (now() - 130,))["n"]:
+        phase(store, job["id"], "等待已有推理请求完成")
+        if now() > deadline:
+            raise RuntimeError("Inference requests did not drain; serving route remains stopped")
+        time.sleep(1)
+    slots = store.rows("SELECT id FROM slots")
+    if hasattr(store, "registry"):
+        slots = store.registry.data.rows("SELECT id FROM engines WHERE tenant=?", (store.tenant_id,))
+    for slot in slots:
+        service = "slot-" + slot["id"]
+        supervise("stop", service, check=False)
+        status = supervise("status", service, check=False).split()
+        if len(status) < 2 or status[1] not in {"STOPPED", "EXITED", "FATAL"}:
+            raise RuntimeError(f"Could not stop {service}; its ownership is retained")
+    # Only this workspace's leases are released; model artifacts and history stay intact.
+    if hasattr(store, "registry"):
+        store.registry.data.execute("DELETE FROM engines WHERE tenant=?", (store.tenant_id,))
+    store.execute("DELETE FROM slots")
+    store.audit("undeploy", expected)
+    phase(store, job["id"], "服务已停止 · 模型和记录已保留")
 
 
 def serve_slot(store, slot):

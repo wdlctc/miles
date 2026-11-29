@@ -17,6 +17,7 @@ from miles_platform import billing
 from miles_platform.accounts import install_accounts
 from miles_platform.bootstrap import bootstrap
 from miles_platform.gateway import Chat, proxy
+from miles_platform.inspection import dataset_detail, evaluation_detail
 from miles_platform.payments import PaymentConfig, install_payments
 from miles_platform.rewards import numeric
 from miles_platform.security import WorkspaceMiddleware
@@ -64,6 +65,10 @@ class Dataset(Input):
     name: str = Field(min_length=1, max_length=80)
     train_jsonl: str = Field(max_length=5_000_000)
     eval_jsonl: str = Field(max_length=1_000_000)
+
+
+class Settings(Input):
+    quality_threshold: float = Field(ge=0, le=1)
 
 
 def clean_rows(text, minimum, maximum):
@@ -304,6 +309,29 @@ def create_app(
         if not target:
             raise HTTPException(404, "Deployment not found")
         return enqueue("deploy", "回滚模型版本", {"rollback": deployment_id}, target["model_id"], idempotency_key)
+
+    @app.post("/api/deployments/{deployment_id}/stop", dependencies=[Depends(admin)], status_code=202)
+    def stop_deployment(deployment_id: str, idempotency_key: str | None = Header(default=None, max_length=128)):
+        target = store.one("SELECT * FROM deployments WHERE id=?", (deployment_id,))
+        if not target:
+            raise HTTPException(404, "Deployment not found")
+        return enqueue(
+            "undeploy", "停止模型服务", {"deployment_id": deployment_id}, target["model_id"], idempotency_key
+        )
+
+    @app.get("/api/datasets/{dataset_id}", dependencies=[Depends(admin)])
+    def inspect_dataset(dataset_id: str):
+        return dataset_detail(store, dataset_id)
+
+    @app.get("/api/evaluations/{evaluation_id}", dependencies=[Depends(admin)])
+    def inspect_evaluation(evaluation_id: str):
+        return evaluation_detail(store, evaluation_id)
+
+    @app.patch("/api/settings", dependencies=[Depends(admin)])
+    def settings(body: Settings):
+        store.set("quality_threshold", body.quality_threshold)
+        store.audit("quality_threshold", str(body.quality_threshold))
+        return body.model_dump()
 
     @app.post("/api/datasets", dependencies=[Depends(admin)])
     def dataset(body: Dataset):

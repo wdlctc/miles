@@ -16,6 +16,7 @@ from miles_platform.store import now, uid
 REPO = Path(__file__).resolve().parents[1]
 SLOTS = {letter: 18081 + index for index, letter in enumerate("abcd")}
 MAX_WEIGHT_STALENESS = 4
+TRAIN_TIMEOUT_SECONDS = int(os.environ.get("MILES_TRAIN_TIMEOUT_SECONDS", "28800"))
 
 
 def supervise(action, service, check=True):
@@ -139,6 +140,10 @@ def train(store, job):
         "2",
         "--num-rollout",
         str(params["updates"]),
+        "--rollout-batch-size",
+        str(params.get("rollout_batch_size", 4)),
+        "--n-samples-per-prompt",
+        str(params.get("n_samples_per_prompt", 4)),
         "--learning-rate",
         str(params["learning_rate"]),
         "--numeric-reward",
@@ -151,7 +156,7 @@ def train(store, job):
     started = now()
     store.execute("UPDATE jobs SET training_started=? WHERE id=?", (started, job["id"]))
     try:
-        subprocess.run(command, cwd=REPO, env=train_env(), timeout=1200, check=True)
+        subprocess.run(command, cwd=REPO, env=train_env(), timeout=TRAIN_TIMEOUT_SECONDS, check=True)
     finally:
         stop_training()
         seconds = (now() - started) * 3

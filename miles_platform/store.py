@@ -144,7 +144,9 @@ class Store:
 
                     raise HTTPException(402, "Add prepaid credits before evaluating or deploying")
             if kind == "train":
-                billing.reserve(db, self, job_id, "training", billing.training_quote(self, rates))
+                billing.reserve(
+                    db, self, job_id, "training", billing.training_quote(self, rates, updates=params.get("updates"))
+                )
             db.execute(
                 """INSERT INTO jobs(id,kind,name,status,phase,params,model_id,created,idem,request_hash)
                           VALUES (?,?,?,'queued','等待执行',?,?,?,?,?)""",

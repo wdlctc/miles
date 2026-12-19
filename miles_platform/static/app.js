@@ -360,7 +360,7 @@ async function actions(action, id) {
   if (action === "new-job")
     return form(
       "创建训练任务",
-      `<div class="notice">使用 Qwen3-0.6B · FSDP GRPO。训练使用 3 张 GPU，在线推理保持运行；单任务最长训练 20 分钟。</div><label>任务名称<input name="name" required maxlength="80" value="Qwen3 · ${new Date().toLocaleDateString("zh-CN")}"></label><label>数据集<select name="dataset_id">${state.datasets.map((d) => `<option value="${d.id}" ${d.id === id ? "selected" : ""}>${escape(d.name)} · ${d.train_rows} / ${d.eval_rows} 条</option>`).join("")}</select></label><div class="form-row"><label>更新轮数<input name="updates" type="number" min="1" max="10" value="2" required><small>每轮 4 个 prompt × 4 个回答</small></label><label>学习率<input name="learning_rate" type="number" min="0.0000001" max="0.00001" step="0.0000001" value="0.000001" required></label></div><label>训练方式<select name="mode"><option value="sync">同步 · 每轮等全部回答生成完再更新</option><option value="async">异步 · 生成与更新并行，回答可跨多个策略版本</option></select><small>异步模式记录每个回答的策略版本滞后，并丢弃滞后超过 4 个版本的样本组。</small></label>`,
+      `<div class="notice">使用 Qwen3-0.6B · FSDP GRPO。训练使用 3 张 GPU，在线推理保持运行；单任务支持 1–1000 轮更新（默认最长 8 小时，可通过 MILES_TRAIN_TIMEOUT_SECONDS 调整）。</div><label>任务名称<input name="name" required maxlength="80" value="Qwen3 · ${new Date().toLocaleDateString("zh-CN")}"></label><label>数据集<select name="dataset_id">${state.datasets.map((d) => `<option value="${d.id}" ${d.id === id ? "selected" : ""}>${escape(d.name)} · ${d.train_rows} / ${d.eval_rows} 条</option>`).join("")}</select></label><div class="form-row"><label>更新轮数<input name="updates" type="number" min="1" max="1000" value="50" required><small>生产收敛常用 50–200 轮，冒烟验证用 2–10 轮</small></label><label>学习率<input name="learning_rate" type="number" min="0.0000001" max="0.0001" step="0.0000001" value="0.000001" required></label></div><div class="form-row"><label>Rollout Batch Size<input name="rollout_batch_size" type="number" min="1" max="256" value="4" required><small>每轮采样的 prompt 数量</small></label><label>Samples / Prompt (G)<input name="n_samples_per_prompt" type="number" min="2" max="32" value="4" required><small>GRPO 每条 prompt 采样回答数</small></label></div><label>训练方式<select name="mode"><option value="sync">同步 · 每轮等全部回答生成完再更新</option><option value="async">异步 · 生成与更新并行，回答可跨多个策略版本</option></select><small>异步模式记录每个回答的策略版本滞后，并丢弃滞后超过 4 个版本的样本组。</small></label>`,
       "开始训练",
       async (f) => {
         const created = await post(
@@ -371,6 +371,8 @@ async function actions(action, id) {
             updates: Number(f.get("updates")),
             learning_rate: Number(f.get("learning_rate")),
             mode: f.get("mode"),
+            rollout_batch_size: Number(f.get("rollout_batch_size") || 4),
+            n_samples_per_prompt: Number(f.get("n_samples_per_prompt") || 4),
           },
           true,
         );

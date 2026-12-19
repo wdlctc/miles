@@ -6,6 +6,7 @@ turned into measurements, and reading a snapshot never changes a running job.
 
 import json
 import math
+import os
 import re
 
 from miles_platform.store import now
@@ -36,6 +37,7 @@ PERF_FIELDS = {
 }
 MAX_SCAN = 16 * 1024 * 1024
 LOG_TAIL = 64000
+MAX_UPDATES = int(os.environ.get("MILES_MAX_UPDATES", "1000"))
 
 
 def parse_metrics(text, total):
@@ -68,7 +70,7 @@ def parse_metrics(text, total):
 
 def snapshot(store, job):
     params = json.loads(job["params"])
-    total = min(10, max(0, int(params.get("updates", 0))))
+    total = min(MAX_UPDATES, max(0, int(params.get("updates", 0))))
     path = store.root / "logs" / f"{job['id']}.log"
     text, logs, modified, truncated = "", "", None, False
     if path.exists():

@@ -160,7 +160,8 @@ def test_dataset_validation_rejects_leakage_and_persists(system):
     assert result.status_code == 200
     item = store.one("SELECT * FROM datasets WHERE id=?", (result.json()["id"],))
     assert item["train_rows"] == 4 and item["eval_rows"] == 1
-    assert client.post("/api/jobs", json={"name": "bad", "dataset_id": item["id"], "updates": 100}).status_code == 422
+    assert client.post("/api/jobs", json={"name": "long", "dataset_id": item["id"], "updates": 100}).status_code == 202
+    assert client.post("/api/jobs", json={"name": "bad", "dataset_id": item["id"], "updates": 10000}).status_code == 422
 
 
 def test_worker_adopts_live_runner_and_cleans_cancelled_training(system, monkeypatch):

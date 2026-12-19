@@ -1,5 +1,6 @@
 """Integer USD credit ledger. Holds, metering and settlement share the tenant transaction."""
 
+import os
 from decimal import Decimal, ROUND_CEILING
 
 from fastapi import HTTPException
@@ -8,6 +9,7 @@ from miles_platform.store import now
 
 MICRO = 1_000_000
 TRAIN_SECONDS_LIMIT = 3 * 1320
+TRAIN_TIMEOUT_SECONDS = int(os.environ.get("MILES_TRAIN_TIMEOUT_SECONDS", "28800"))
 STALE_SECONDS = 300
 
 
@@ -73,13 +75,17 @@ def pricing(store):
     return store.setting("rates", {})
 
 
-def training_quote(store, rates=None):
+def training_quote(store, rates=None, updates=None):
     rate = (pricing(store) if rates is None else rates).get("gpu_hour")
     if rate is None or rate <= 0:
         if getattr(store, "exempt", True):
             return 0
         raise HTTPException(503, "Training pricing is not configured")
-    return micros(Decimal(str(rate)) * TRAIN_SECONDS_LIMIT / 3600)
+    seconds = TRAIN_SECONDS_LIMIT
+    if updates is not None and int(updates) > 10:
+        max_gpu_seconds = 3 * (TRAIN_TIMEOUT_SECONDS + 120)
+        seconds = min(max_gpu_seconds, 3 * (120 + int(updates) * 120))
+    return micros(Decimal(str(rate)) * seconds / 3600)
 
 
 def inference_quote(store, rates=None):

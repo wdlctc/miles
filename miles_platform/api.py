@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import os
 import secrets
 import subprocess
 from pathlib import Path
@@ -36,12 +37,17 @@ class Login(Input):
     password: str = Field(min_length=1, max_length=200)
 
 
+MAX_UPDATES = int(os.environ.get("MILES_MAX_UPDATES", "1000"))
+
+
 class Train(Input):
     name: str = Field(min_length=1, max_length=80)
     dataset_id: str
-    updates: int = Field(default=2, ge=1, le=10)
-    learning_rate: float = Field(default=1e-6, ge=1e-7, le=1e-5)
+    updates: int = Field(default=2, ge=1, le=MAX_UPDATES)
+    learning_rate: float = Field(default=1e-6, ge=1e-7, le=1e-4)
     mode: Literal["sync", "async"] = "sync"
+    rollout_batch_size: int = Field(default=4, ge=1, le=256)
+    n_samples_per_prompt: int = Field(default=4, ge=2, le=32)
 
 
 class Quantize(Input):
